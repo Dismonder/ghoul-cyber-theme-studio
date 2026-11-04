@@ -2,7 +2,7 @@
 
 [🇬🇧 English](README.md) | **🇵🇱 Polski**
 
-> **Własny ekran startowy rEFInd w kilka minut: wybierz jeden z 18 motywów, dopasuj go z podglądem na żywo i zbuduj albo zainstaluj jednym kliknięciem — na Linuksie i Windowsie.**
+> **Własny ekran startowy rEFInd w kilka minut: wybierz jeden z 28 motywów, dopasuj go z podglądem na żywo i zbuduj albo zainstaluj jednym kliknięciem — na Linuksie i Windowsie.**
 
 [![Najnowsze wydanie](https://img.shields.io/github/v/release/Dismonder/ghoul-cyber-theme-studio?style=for-the-badge&logo=github&label=Wydanie)](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases/latest)
 [![Pobrania](https://img.shields.io/github/downloads/Dismonder/ghoul-cyber-theme-studio/total?style=for-the-badge&label=Pobrania)](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases)
@@ -36,7 +36,7 @@ Jeśli Theme Studio oszczędziło Ci wieczoru ręcznego grzebania w `refind.conf
 
 ## ⬇️ Pobieranie i uruchomienie
 
-Pobierz **`ghoul-cyber-theme-studio-<wersja>.zip`** z **[Wydań (Releases)](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases/latest)** — w środku jest już silnik motywu i wszystkie 18 motywów.
+Pobierz **`ghoul-cyber-theme-studio-<wersja>.zip`** z **[Wydań (Releases)](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases/latest)** — w środku jest już silnik motywu i wszystkie 28 motywów.
 
 | System | Uruchomienie |
 | :--- | :--- |
@@ -57,7 +57,7 @@ python3 theme_studio.py
 
 | | |
 | :--- | :--- |
-| 🎨 **18 motywów** | Oryginalny Ghoul Cyber i 17 alternatywnych motywów OLED — każdy z własną grafiką, kafelkami systemów i kolorem akcentu. |
+| 🎨 **28 motywów** | Oryginalny Ghoul Cyber i 27 alternatywnych motywów OLED — każdy z własną grafiką, kafelkami systemów i kolorem akcentu. |
 | 👀 **Podgląd na żywo** | Końcowy ekran rEFInd odświeża się chwilę po każdej zmianie — kafelki, rząd narzędzi, HUD, numeracja, strzałki. |
 | 🧩 **Każda opcja jako formularz** | Rozdzielczość, rozmiary kafelków, ile kafelków systemów widać naraz, strzałki przewijania, teksty HUD i wiersze sprzętu, numery kafelków i ich kolejność, narzędzia w dolnym rzędzie, czas do startu, domyślny system, własne wpisy menu. Pod każdym polem opis. |
 | 🛠️ **Zbuduj albo zainstaluj jednym kliknięciem** | **ZBUDUJ** tworzy paczkę, **ZBUDUJ I ZAINSTALUJ** wgrywa ją od razu do rEFInd, **próba na sucho** tylko pokazuje, co by się stało. Log na żywo; na pytania instalatora odpowiadasz w aplikacji. |
@@ -112,7 +112,7 @@ ghoul-cyber-theme-studio/        ← to repozytorium (aplikacja)
 ├── theme-studio.sh              uruchamianie na Linuksie
 └── theme/                       submoduł git → refind-theme-ghoul-cyber
     ├── build_and_deploy_theme.py   generator + instalator (działa też z wiersza poleceń)
-    └── themes/                     17 alternatywnych motywów
+    └── themes/                     27 alternatywnych motywów
 ```
 
 Submoduł jest przypięty do sprawdzonej wersji silnika motywu. Najnowszy: `git submodule update --remote theme`.
@@ -121,7 +121,7 @@ Submoduł jest przypięty do sprawdzonej wersji silnika motywu. Najnowszy: `git 
 
 ## 🎭 Fan art
 
-17 z 18 motywów to nieoficjalny, niekomercyjny fan art inspirowany popularnymi anime i grami — niepowiązany z twórcami ani właścicielami praw i niewspierany przez nich; wszystkie postacie i znaki towarowe należą do ich właścicieli. Theme Studio oznacza je jako *FAN ART*. Właściciele praw mogą poprosić o usunięcie przez zgłoszenie (issue) — zobacz [`FAN-ART.md`](https://github.com/Dismonder/refind-theme-ghoul-cyber/blob/main/themes/FAN-ART.md).
+27 z 28 motywów to nieoficjalny, niekomercyjny fan art inspirowany popularnymi anime i grami — niepowiązany z twórcami ani właścicielami praw i niewspierany przez nich; wszystkie postacie i znaki towarowe należą do ich właścicieli. Theme Studio oznacza je jako *FAN ART*. Właściciele praw mogą poprosić o usunięcie przez zgłoszenie (issue) — zobacz [`FAN-ART.md`](https://github.com/Dismonder/refind-theme-ghoul-cyber/blob/main/themes/FAN-ART.md).
 
 ---
 

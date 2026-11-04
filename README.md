@@ -2,7 +2,7 @@
 
 **🇬🇧 English** | [🇵🇱 Polski](README.pl.md)
 
-> **Build your own rEFInd boot screen in a few minutes: pick one of 18 themes, tune it with a live preview, then build or install it with one click — on Linux and Windows.**
+> **Build your own rEFInd boot screen in a few minutes: pick one of 28 themes, tune it with a live preview, then build or install it with one click — on Linux and Windows.**
 
 [![Latest release](https://img.shields.io/github/v/release/Dismonder/ghoul-cyber-theme-studio?style=for-the-badge&logo=github&label=Release)](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Dismonder/ghoul-cyber-theme-studio/total?style=for-the-badge&label=Downloads)](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases)
@@ -36,7 +36,7 @@ If Theme Studio saved you an evening of editing `refind.conf` by hand, or you si
 
 ## ⬇️ Download and run
 
-Get **`ghoul-cyber-theme-studio-<version>.zip`** from **[Releases](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases/latest)** — it already contains the theme engine and all 18 themes.
+Get **`ghoul-cyber-theme-studio-<version>.zip`** from **[Releases](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases/latest)** — it already contains the theme engine and all 28 themes.
 
 | System | Start |
 | :--- | :--- |
@@ -57,7 +57,7 @@ python3 theme_studio.py
 
 | | |
 | :--- | :--- |
-| 🎨 **18 themes** | The original Ghoul Cyber plus 17 alternative OLED themes, each with its own artwork, OS cards and accent colour. |
+| 🎨 **28 themes** | The original Ghoul Cyber plus 27 alternative OLED themes, each with its own artwork, OS cards and accent colour. |
 | 👀 **Live preview** | The final rEFInd screen redraws a moment after every change — tiles, tools row, HUD, numbering, arrows. |
 | 🧩 **Every option as a form** | Resolution, tile sizes, how many system tiles are visible at once, scroll arrows, HUD texts and hardware rows, tile numbers and their order, tools in the bottom row, timeout, default system, your own menu entries. Explanations under every field. |
 | 🛠️ **Build or install in one click** | **BUILD** makes the package, **BUILD & INSTALL** puts it straight into rEFInd, **dry run** only shows what would happen. Live log; the installer's questions are answered right in the app. |
@@ -112,7 +112,7 @@ ghoul-cyber-theme-studio/        ← this repository (the app)
 ├── theme-studio.sh              Linux launcher
 └── theme/                       git submodule → refind-theme-ghoul-cyber
     ├── build_and_deploy_theme.py   builder + installer (also usable from the command line)
-    └── themes/                     the 17 alternative themes
+    └── themes/                     the 27 alternative themes
 ```
 
 The submodule is pinned to a tested version of the theme engine. Try the newest one with `git submodule update --remote theme`.
@@ -121,7 +121,7 @@ The submodule is pinned to a tested version of the theme engine. Try the newest 
 
 ## 🎭 Fan art
 
-17 of the 18 themes are unofficial, non-commercial fan art inspired by popular anime and games — not affiliated with or endorsed by their creators or rights holders; all characters and trademarks belong to their owners. Theme Studio marks them as *FAN ART*. Rights holders can request removal through an issue — see [`FAN-ART.md`](https://github.com/Dismonder/refind-theme-ghoul-cyber/blob/main/themes/FAN-ART.md).
+27 of the 28 themes are unofficial, non-commercial fan art inspired by popular anime and games — not affiliated with or endorsed by their creators or rights holders; all characters and trademarks belong to their owners. Theme Studio marks them as *FAN ART*. Rights holders can request removal through an issue — see [`FAN-ART.md`](https://github.com/Dismonder/refind-theme-ghoul-cyber/blob/main/themes/FAN-ART.md).
 
 ---
 
