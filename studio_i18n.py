@@ -202,6 +202,7 @@ TEXT: dict[str, dict[str, str]] = {
         "status.building_install": "Buduję i instaluję motyw {name}... (4K trwa kilka minut)",
         "status.building": "Buduję motyw {name}... (4K trwa kilka minut)",
         "status.stopped": "Przerwano - nic nie zostało zmienione na partycji EFI.",
+        "status.stopped_install": "Zatrzymano - instalator mógł już zmienić partycję EFI, sprawdź log.",
         "status.dry_run_done": "Próba na sucho zakończona - nic nie zostało zmienione.",
         "status.installed": "Gotowe. Motyw zainstalowany w rEFInd - zrestartuj komputer.",
         "status.built": "Gotowe. Motyw zbudowany w {path}.",
@@ -303,6 +304,7 @@ TEXT: dict[str, dict[str, str]] = {
         "status.building_install": "Building and installing the {name} theme... (4K takes a few minutes)",
         "status.building": "Building the {name} theme... (4K takes a few minutes)",
         "status.stopped": "Stopped - nothing was changed on the EFI partition.",
+        "status.stopped_install": "Stopped - the installer may already have changed the EFI partition, check the log.",
         "status.dry_run_done": "Dry run finished - nothing was changed.",
         "status.installed": "Done. Theme installed in rEFInd - restart your computer.",
         "status.built": "Done. Theme built in {path}.",
@@ -410,6 +412,10 @@ OPTION_EN: dict[str, tuple[str, str]] = {
                            "Debian/Ubuntu) from your distribution's packages, copied to EFI/tools. They appear in the bottom row."),
     "refind.enable_mouse": ("Mouse support", ""),
     "refind.enable_touch": ("Touchscreen support", ""),
+    "input.bluetooth": ("Bluetooth keyboard and mouse",
+                        "Bluetooth only works after the system has started, so a Bluetooth keyboard does not "
+                        "respond in the boot menu. auto = when this computer has only a Bluetooth keyboard, the "
+                        "menu never waits forever and starts the last used system. on = always so, off = no change."),
     "refind.dont_scan_dirs": ("Skipped folders", "Comma-separated."),
     "refind.dont_scan_files": ("Skipped files", "Comma-separated."),
     "refind.max_tags": ("Max. number of systems in the menu", "0 = no limit."),
