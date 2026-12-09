@@ -1244,7 +1244,8 @@ class Studio:
             try:
                 self.process = spawn(command)
             except OSError:
-                if command[0] != str(ENGINE_EXE):
+                # the own boot manager exists only in the Rust engine: report the start error instead
+                if command[0] != str(ENGINE_EXE) or {"--boot-manager", "--remove-native"} & set(command):
                     raise
                 # the binary will not start (no x bit, wrong platform): the Python engine takes the same flags
                 self.process = spawn([sys.executable, "-u", str(BUILDER), *command[1:]])
