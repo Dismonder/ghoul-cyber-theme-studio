@@ -315,8 +315,9 @@ class StudioTests(unittest.TestCase):
             calls.append(width)
             gate.wait(10)
             return Image.new("RGB", (width, width * 9 // 16), (10, 20, 30))
-        real = builder.render_preview
+        real, real_rust = builder.render_preview, ts.rust_preview
         builder.render_preview = slow
+        ts.rust_preview = False  # this test counts the Python renders
         with tempfile.TemporaryDirectory() as raw:
             ts.CONFIG_PATH = Path(raw) / "boot-config.json"
             try:
@@ -343,8 +344,38 @@ class StudioTests(unittest.TestCase):
                 self.assertEqual(studio.preview_source.getpixel((0, 0)), (10, 20, 30))
             finally:
                 gate.set()
-                builder.render_preview = real
+                builder.render_preview, ts.rust_preview = real, real_rust
                 reset(root)
+
+    def test_preview_uses_the_rust_engine_or_falls_back(self):
+        import theme_studio as ts
+        sys.path.insert(0, str(ts.ENGINE))
+        builder = importlib.import_module("build_and_deploy_theme")
+        from PIL import Image
+        fallback = Image.new("RGB", (960, 540), (1, 2, 3))
+        real, real_rust, real_exe = builder.render_preview, ts.rust_preview, ts.ENGINE_EXE
+        builder.render_preview = lambda theme, options, *, width: fallback
+        try:
+            with tempfile.TemporaryDirectory() as raw:  # a binary that fails: the Python preview takes over for good
+                ts.ENGINE_EXE, ts.rust_preview = Path(raw) / "missing.exe", True
+                self.assertIs(ts.render_preview(builder, "ghoul-cyber", {}, 960), fallback)
+                self.assertFalse(ts.rust_preview)
+            ts.ENGINE_EXE = real_exe
+            if not real_exe.is_file():
+                self.skipTest("no Rust engine")
+            env = dict(os.environ, GHOUL_CYBER_HOME=str(ts.ENGINE))
+            with tempfile.TemporaryDirectory() as raw:  # probe once: older binaries do not know --_preview
+                probe = subprocess.run([str(real_exe), "--theme", "ghoul-cyber", "--_preview", str(Path(raw) / "p.png"),
+                                        "--_preview-width", "960"], cwd=ts.ENGINE, env=env, capture_output=True, timeout=60)
+                if probe.returncode != 0:
+                    self.skipTest("the Rust engine has no --_preview yet")
+            ts.rust_preview = True
+            image = ts.render_preview(builder, "ghoul-cyber", {}, 960)
+            self.assertTrue(ts.rust_preview)
+            self.assertIsNot(image, fallback)
+            self.assertEqual(image.width, 960)
+        finally:
+            builder.render_preview, ts.rust_preview, ts.ENGINE_EXE = real, real_rust, real_exe
 
     def test_windows_one_click_commands(self):
         import theme_studio as ts

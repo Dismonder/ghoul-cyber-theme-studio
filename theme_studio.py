@@ -45,7 +45,8 @@ BUILDER = ENGINE / "build_and_deploy_theme.py"
 # The Rust build of the same engine (theme/rust, crate build_and_deploy_theme): same flags and
 # output, no Python needed to build or install, several times faster. The release puts it next to
 # BUILDER; without it the Studio runs the Python engine. The GUI still imports the Python module
-# for option specs, validation and the live preview (render_preview has no Rust port).
+# for option specs and validation; the live preview also runs through it (--_preview) and falls
+# back to the Python render_preview when the binary lacks the flag or fails.
 ENGINE_EXE = ENGINE / ("build_and_deploy_theme.exe" if os.name == "nt" else "build_and_deploy_theme")
 THEMES_DIR = ENGINE / "themes"
 CONFIG_PATH = ENGINE / "boot-config.json"   # the builder reads it from next to itself
@@ -145,6 +146,32 @@ def save_config(builder, options: dict, path: Path, *, theme: str, boot_manager:
         temporary = path.with_name(f".{path.name}.tmp")
         temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(temporary, path)
+
+
+rust_preview = ENGINE_EXE.is_file()   # cleared on the first failure: the Python preview serves the rest of the session
+
+
+def render_preview(builder, theme: str, options: dict, width: int):
+    """The live preview image: from the Rust engine when it can, else builder.render_preview."""
+    global rust_preview
+    if rust_preview:
+        try:
+            from PIL import Image
+            with tempfile.TemporaryDirectory() as raw:
+                config, png = Path(raw) / "config.json", Path(raw) / "preview.png"
+                builder.save_options(options, config, theme=theme)
+                done = subprocess.run(
+                    [str(ENGINE_EXE), "--theme", theme, "--config", str(config), "--_preview", str(png),
+                     "--_preview-width", str(width)],
+                    cwd=ENGINE, env=dict(os.environ, GHOUL_CYBER_HOME=str(ENGINE)), capture_output=True,
+                    timeout=30, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                if done.returncode != 0:
+                    raise RuntimeError(f"engine preview exited {done.returncode}")
+                with Image.open(png) as image:
+                    return image.convert("RGB")  # loads the pixels before the temp folder goes away
+        except Exception:
+            rust_preview = False
+    return builder.render_preview(theme, options, width=width)
 
 
 def build_command(theme: str, *, install: bool, dry_run: bool, config: Path | None,
@@ -1121,7 +1148,7 @@ class Studio:
 
         def work():
             try:
-                image = self.bt.render_preview(theme, options, width=width)
+                image = render_preview(self.bt, theme, options, width)
                 self.previews.put((generation, image, None, key))
             except Exception as exc:  # preview problems must never block the user
                 self.previews.put((generation, None, exc, None))
