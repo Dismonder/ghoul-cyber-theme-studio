@@ -36,7 +36,7 @@ Jeśli Theme Studio oszczędziło Ci wieczoru ręcznego grzebania w `refind.conf
 
 ## ⬇️ Pobieranie i uruchomienie
 
-Pobierz **`ghoul-cyber-theme-studio-<wersja>.zip`** z **[Wydań (Releases)](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases/latest)** — w środku jest już silnik motywu i wszystkie 28 motywów.
+Pobierz **`ghoul-cyber-theme-studio-<wersja>.zip`** z **[Wydań (Releases)](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases/latest)** — w środku jest już silnik motywu i wszystkie 28 motywów. W archiwum jest też skompilowany silnik Rust dla Windows i Linuksa (`theme/build_and_deploy_theme[.exe]`, z wbudowanym obrazem własnego menedżera rozruchu); Studio używa go, gdy jest, a bez niego wraca do silnika Python.
 
 | System | Uruchomienie |
 | :--- | :--- |
@@ -112,10 +112,11 @@ ghoul-cyber-theme-studio/        ← to repozytorium (aplikacja)
 ├── theme-studio.sh              uruchamianie na Linuksie
 └── theme/                       submoduł git → refind-theme-ghoul-cyber
     ├── build_and_deploy_theme.py   generator + instalator (działa też z wiersza poleceń)
+    ├── build_and_deploy_theme[.exe]  silnik Rust (archiwum wydania albo `cargo build --release -p build_and_deploy_theme` w theme/rust)
     └── themes/                     27 alternatywnych motywów
 ```
 
-Submoduł jest przypięty do sprawdzonej wersji silnika motywu. Najnowszy: `git submodule update --remote theme`.
+Submoduł jest przypięty do sprawdzonej wersji silnika motywu. Najnowszy: `git submodule update --remote theme`. Klon nie ma skompilowanego silnika, więc Studio uruchamia silnik Python; żeby użyć silnika Rust, zbuduj najpierw obraz menedżera rozruchu (`cargo xtask build` w `theme/rust/bootmgr`), potem `cargo build --release -p build_and_deploy_theme` w `theme/rust` i wrzuć plik do `theme/`. Archiwa wydań buduje `tools/make_release.py`, z `--engine-exe` podanym raz na system.
 
 ---
 

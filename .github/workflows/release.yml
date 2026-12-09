@@ -15,7 +15,55 @@ permissions:
   contents: write
 
 jobs:
+  # The Rust engine, one binary per OS (the one archive serves ThemeStudio.bat and theme-studio.sh).
+  engine:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+            exe: build_and_deploy_theme.exe
+          - os: ubuntu-22.04 # the oldest hosted Ubuntu: the binary needs a glibc not newer than this one
+            name: linux
+            exe: build_and_deploy_theme
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Toolchain (with the UEFI target of the boot manager)
+        shell: bash
+        run: rustup toolchain install stable --profile minimal --target x86_64-unknown-uefi && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            theme/rust
+            theme/rust/bootmgr
+      # The image first: theme/rust/app/build.rs embeds theme/rust/bootmgr/target/ghoulx64.efi into the
+      # program when it exists. The static C runtime (Windows) and the CFLAGS come from theme/rust/.cargo/config.toml.
+      - name: Boot manager image (cargo xtask build)
+        shell: bash
+        working-directory: theme/rust/bootmgr
+        run: |
+          cargo xtask build
+          test -s target/ghoulx64.efi
+      - name: Build the engine
+        shell: bash
+        working-directory: theme/rust
+        run: cargo build --release -p build_and_deploy_theme
+      - name: The engine starts
+        shell: bash
+        run: theme/rust/target/release/${{ matrix.exe }} --list-themes
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-${{ matrix.name }}
+          path: theme/rust/target/release/${{ matrix.exe }}
+          if-no-files-found: error
+
   release:
+    needs: engine
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -41,8 +89,13 @@ jobs:
           FUZZ_ROUNDS: "10"
         run: xvfb-run -a python -m pytest -q tests
 
+      - uses: actions/download-artifact@v4
+        with:
+          path: engines
+
       - name: Build release archive
-        run: python tools/make_release.py --version "$VERSION"
+        run: |
+          python tools/make_release.py --version "$VERSION" --engine-exe engines/engine-windows/build_and_deploy_theme.exe --engine-exe engines/engine-linux/build_and_deploy_theme
 
       - name: Create or update the draft release
         env:
