@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import subprocess
 import random
 import sys
 import tempfile
@@ -120,6 +121,24 @@ class StudioTests(unittest.TestCase):
                 reset(root)
         self.assertEqual(crashes, [])
 
+    def test_rust_engine_runs_studio_commands(self):
+        """The Rust engine, when present, takes the Studio's commands like the Python one."""
+        import theme_studio as ts
+        if not ts.ENGINE_EXE.is_file():
+            self.skipTest(f"no Rust engine at {ts.ENGINE_EXE}")
+        self.assertEqual(ts.engine_command(), [str(ts.ENGINE_EXE)])
+        env = dict(os.environ, GHOUL_CYBER_HOME=str(ts.ENGINE))
+        for theme in ("ghoul-cyber", "night-city"):
+            command = ts.build_command(theme, install=False, dry_run=True, config=None)
+            done = subprocess.run(command, cwd=ts.ENGINE, env=env, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", timeout=300)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        listed = subprocess.run([str(ts.ENGINE_EXE), "--list-themes"], env=env, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=60)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        for info in ts.load_themes():
+            self.assertIn(info.key, listed.stdout)
+
     def test_windows_one_click_commands(self):
         import theme_studio as ts
         sys.path.insert(0, str(ts.ENGINE))
@@ -127,7 +146,7 @@ class StudioTests(unittest.TestCase):
 
         remove = ts.remove_command(dry_run=True)
         self.assertEqual(remove[-2:], ["--remove-refind", "--dry-run"])
-        self.assertTrue(builder.create_parser(ts.ENGINE).parse_args(remove[3:]).remove_refind)
+        self.assertTrue(builder.create_parser(ts.ENGINE).parse_args(remove[len(ts.engine_command()):]).remove_refind)
         # the Studio recognises the engine's own Secure Boot message
         builder.windows_firmware_is_uefi = lambda: True
         builder.windows_secure_boot_enabled = lambda: True

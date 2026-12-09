@@ -35,7 +35,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", required=True, help="e.g. v1.0.0")
     parser.add_argument("--out", type=Path, default=REPO / "release")
+    parser.add_argument("--engine-exe", type=Path,
+                        help="Rust engine binary (cargo build --release -p build_and_deploy_theme in theme/rust)"
+                             " shipped as theme/<its name>; without it the Studio runs the Python engine")
     args = parser.parse_args(argv)
+    if args.engine_exe and not args.engine_exe.is_file():
+        print(f"engine binary not found: {args.engine_exe}", file=sys.stderr)
+        return 1
     if not (ENGINE / "build_and_deploy_theme.py").is_file():
         print("theme/ submodule is missing: git submodule update --init", file=sys.stderr)
         return 1
@@ -58,6 +64,12 @@ def main(argv: list[str] | None = None) -> int:
                 info.external_attr = (0o100000 | mode) << 16
                 archive.writestr(info, source.read(item))
                 count += 1
+        if args.engine_exe:
+            info = zipfile.ZipInfo(f"{prefix}/theme/{args.engine_exe.name}", (2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = (0o100000 | 0o755) << 16
+            archive.writestr(info, args.engine_exe.read_bytes())
+            count += 1
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     (out_dir / "SHA256SUMS.txt").write_text(f"{digest}  {target.name}\n", encoding="utf-8", newline="\n")
     print(f"{target.name}: {count} files, {target.stat().st_size / 1_000_000:.0f} MB, engine {engine}")

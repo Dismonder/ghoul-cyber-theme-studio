@@ -39,6 +39,11 @@ ROOT = Path(__file__).resolve().parent
 # folder when the app is run from a checkout of the theme itself.
 ENGINE = ROOT / "theme" if (ROOT / "theme" / "build_and_deploy_theme.py").is_file() else ROOT
 BUILDER = ENGINE / "build_and_deploy_theme.py"
+# The Rust build of the same engine (theme/rust, crate build_and_deploy_theme): same flags and
+# output, no Python needed to build or install, several times faster. The release puts it next to
+# BUILDER; without it the Studio runs the Python engine. The GUI still imports the Python module
+# for option specs, validation and the live preview (render_preview has no Rust port).
+ENGINE_EXE = ENGINE / ("build_and_deploy_theme.exe" if os.name == "nt" else "build_and_deploy_theme")
 THEMES_DIR = ENGINE / "themes"
 CONFIG_PATH = ENGINE / "boot-config.json"   # the builder reads it from next to itself
 DEFAULT_THEME = "ghoul-cyber"
@@ -106,8 +111,13 @@ def load_themes() -> list[ThemeInfo]:
     return themes
 
 
+def engine_command() -> list[str]:
+    """The engine program: the Rust binary if present, else the Python script."""
+    return [str(ENGINE_EXE)] if ENGINE_EXE.is_file() else [sys.executable, "-u", str(BUILDER)]
+
+
 def build_command(theme: str, *, install: bool, dry_run: bool, config: Path | None) -> list[str]:
-    command = [sys.executable, "-u", str(BUILDER), "--theme", theme]
+    command = engine_command() + ["--theme", theme]
     command += ["--config", str(config)] if config else ["--no-config"]
     if not install:
         command.append("--build-only")
@@ -120,7 +130,7 @@ def build_command(theme: str, *, install: bool, dry_run: bool, config: Path | No
 
 def remove_command(*, dry_run: bool) -> list[str]:
     """Windows: remove the rEFInd the installer put there (it asks for UAC)."""
-    return [sys.executable, "-u", str(BUILDER), "--remove-refind"] + (["--dry-run"] if dry_run else [])
+    return engine_command() + ["--remove-refind"] + (["--dry-run"] if dry_run else [])
 
 
 def needs_secure_boot_off(output: str) -> bool:
@@ -978,14 +988,14 @@ class Studio:
     def _start(self, command: list[str], status: str, kind: str):
         self.run_kind = kind
         self.output = []
-        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", GHOUL_CYBER_HOME=str(ENGINE))
         if self.askpass is not None:
             env["SUDO_ASKPASS"] = str(self.askpass)
         self.notebook.select(0)
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
-        self._append(f"$ {' '.join(command[2:])}\n")
+        self._append(f"$ {' '.join(command[len(engine_command()) - 1:])}\n")
         try:
             self.process = subprocess.Popen(
                 command, cwd=ENGINE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
