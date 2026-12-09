@@ -128,9 +128,16 @@ def boot_manager_of(path: Path) -> object:
     return raw.get("boot_manager") if isinstance(raw, dict) else None
 
 
-def save_config(builder, options: dict, path: Path, *, theme: str) -> None:
-    """builder.save_options writes only engine options; keep the Rust engine's boot_manager."""
-    kept = boot_manager_of(path)
+def rust_engine() -> bool:
+    return engine_command()[0] == str(ENGINE_EXE)
+
+
+def save_config(builder, options: dict, path: Path, *, theme: str, boot_manager: str | None = None) -> None:
+    """builder.save_options writes only engine options; keep the Rust engine's boot_manager.
+
+    boot_manager "native" / "refind" sets it (rEFInd is the default, so the key is dropped); None keeps the file's.
+    """
+    kept = boot_manager_of(path) if boot_manager is None else None if boot_manager == "refind" else boot_manager
     builder.save_options(options, path, theme=theme)
     if kept is not None:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -140,27 +147,35 @@ def save_config(builder, options: dict, path: Path, *, theme: str) -> None:
         os.replace(temporary, path)
 
 
-def build_command(theme: str, *, install: bool, dry_run: bool, config: Path | None) -> list[str]:
+def build_command(theme: str, *, install: bool, dry_run: bool, config: Path | None,
+                  boot_manager: str = "refind") -> list[str]:
     command = engine_command() + ["--theme", theme]
     command += ["--config", str(config)] if config else ["--no-config"]
     if not install:
         command.append("--build-only")
     elif not IS_LINUX:
         command.append("--install")  # Linux installs by default
+    if boot_manager == "native" and rust_engine():  # rEFInd is the default; the Python engine has no such flag
+        command += ["--boot-manager", "native"]
     if dry_run:
         command.append("--dry-run")
     return command
 
 
-def remove_command(*, dry_run: bool) -> list[str]:
+def remove_command(*, dry_run: bool, boot_manager: str | None = None) -> list[str]:
     """Windows: remove the rEFInd the installer put there (it asks for UAC).
 
-    A config with "boot_manager": "native" (Rust engine only) means the own boot manager was
-    installed, which is removed with --remove-native instead.
+    The own boot manager (Rust engine only) is removed with --remove-native instead; boot_manager
+    None reads the choice from the config.
     """
     command = engine_command()
-    native = command[0] == str(ENGINE_EXE) and boot_manager_of(CONFIG_PATH) == "native"
+    native = rust_engine() and (boot_manager or boot_manager_of(CONFIG_PATH)) == "native"
     return command + ["--remove-native" if native else "--remove-refind"] + (["--dry-run"] if dry_run else [])
+
+
+def native_image_missing(output: str) -> bool:
+    """The engine has no own boot manager image built in."""
+    return "native boot manager image is not part of this build" in output
 
 
 def needs_secure_boot_off(output: str) -> bool:
@@ -301,6 +316,10 @@ class Studio:
         self.run_dry = False                # dry-run flag of the current run, fixed when it starts
         self.output: list[str] = []         # installer output of the current run
         self.remove_button = None           # Windows only
+        # the own boot manager needs the Rust engine; the choice lives in the config's top-level "boot_manager"
+        self.boot_manager = tk.StringVar(root, value="native" if rust_engine() and boot_manager_of(CONFIG_PATH) == "native"
+                                         else "refind")
+        self.run_native = False             # the current run is about the own boot manager
         self._systems = None          # detected systems, for the automatic card order
         self._order_refresh = None
         self.lines: queue.Queue[str | None] = queue.Queue()
@@ -543,9 +562,28 @@ class Studio:
         self.notebook.add(frame, text=title)
         return frame
 
+    def _remove_text(self) -> str:
+        return self.t("install.remove_native" if self.boot_manager.get() == "native" else "install.remove")
+
+    def _boot_changed(self):
+        if self.remove_button is not None:
+            self.remove_button.configure(text=self._remove_text())
+        self._schedule_save()
+
     def _build_install_tab(self):
         tk, ttk = self.tk, self.ttk
         tab = self._tab(self.t("tab.install"))
+        rust = rust_engine()
+        boot = tk.Frame(tab, bg=PANEL)
+        boot.pack(fill="x", padx=10, pady=(10, 0))
+        tk.Label(boot, text=self.t("boot.label"), bg=PANEL, fg=TEXT, font=("Consolas", 10, "bold")).pack(side="left", padx=(0, 10))
+        for value, key in (("refind", "boot.refind"), ("native", "boot.native")):
+            tk.Radiobutton(boot, text=self.t(key), value=value, variable=self.boot_manager, command=self._boot_changed,
+                           state="normal" if rust else "disabled", bg=PANEL, fg=TEXT, selectcolor=PANEL_HI,
+                           activebackground=PANEL, activeforeground=TEXT, disabledforeground=DIM,
+                           font=("Consolas", 10)).pack(side="left", padx=(0, 14))
+        tk.Label(tab, text=self.t("boot.native_hint" if rust else "boot.python_only"), bg=PANEL, fg=DIM,
+                 font=("Consolas", 9), anchor="w").pack(fill="x", padx=10)
         controls = tk.Frame(tab, bg=PANEL)
         controls.pack(fill="x", padx=10, pady=(10, 4))
         self.dry_run = tk.BooleanVar(value=False)
@@ -562,7 +600,7 @@ class Studio:
         self.stop_button = self._button(controls, self.t("install.stop"), self.stop)
         self.stop_button.configure(state="disabled")
         if IS_WINDOWS:
-            self.remove_button = self._button(controls, self.t("install.remove"), self.remove_refind)
+            self.remove_button = self._button(controls, self._remove_text(), self.remove_refind)
             self.remove_button.pack(side="left")
         self.stop_button.pack(side="right", padx=8)
         self.progress = ttk.Progressbar(tab, mode="indeterminate", style="Accent.Horizontal.TProgressbar")
@@ -968,7 +1006,8 @@ class Studio:
             if self.config_backup and CONFIG_PATH.is_file():
                 shutil.copy2(CONFIG_PATH, CONFIG_PATH.with_name(CONFIG_PATH.name + ".bak"))
             self.config_backup = False
-            save_config(self.bt, self.options, CONFIG_PATH, theme=self.themes[self.selected].key)
+            save_config(self.bt, self.options, CONFIG_PATH, theme=self.themes[self.selected].key,
+                        boot_manager=self.boot_manager.get() if rust_engine() else None)
             self._set_config_status(self.t("config.saved", name=CONFIG_PATH.name), OK)
             return True
         except OSError as exc:
@@ -1132,7 +1171,9 @@ class Studio:
         theme = self.themes[self.selected]
         self.with_install = with_install
         dry_run = self.dry_run.get()
-        command = build_command(theme.key, install=with_install, dry_run=dry_run, config=CONFIG_PATH)
+        self.run_native = self.boot_manager.get() == "native" and rust_engine()
+        command = build_command(theme.key, install=with_install, dry_run=dry_run, config=CONFIG_PATH,
+                                boot_manager=self.boot_manager.get())
         key = "status.building_install" if with_install else "status.building"
         self._start(command, self.t(key, name=theme.name), "install" if with_install else "build", dry_run)
 
@@ -1142,10 +1183,14 @@ class Studio:
 
         if self.process is not None:
             return
-        if not messagebox.askyesno(self.t("remove.title"), self.t("remove.question"), parent=self.root):
+        choice = self.boot_manager.get()
+        self.run_native = choice == "native" and rust_engine()
+        title, question, status = (("install.remove_native", "remove.native_question", "status.removing_native")
+                                   if self.run_native else ("remove.title", "remove.question", "status.removing"))
+        if not messagebox.askyesno(self.t(title), self.t(question), parent=self.root):
             return
         dry_run = self.dry_run.get()
-        self._start(remove_command(dry_run=dry_run), self.t("status.removing"), "remove", dry_run)
+        self._start(remove_command(dry_run=dry_run, boot_manager=choice), self.t(status), "remove", dry_run)
 
     def _start(self, command: list[str], status: str, kind: str, dry_run: bool):
         self.run_kind = kind
@@ -1210,12 +1255,14 @@ class Studio:
                         if self.run_dry:
                             message = self.t("status.dry_run_done")
                         elif self.run_kind == "remove":
-                            message = self.t("status.removed")
+                            message = self.t("status.removed_native" if self.run_native else "status.removed")
                         elif self.with_install:
-                            message = self.t("status.installed")
+                            message = self.t("status.installed_native" if self.run_native else "status.installed")
                         else:
                             message = self.t("status.built", path=ENGINE / "dist" / DEFAULT_THEME)
                         self._finish(message, ok=True)
+                    elif native_image_missing("".join(self.output)):
+                        self._finish(self.t("status.no_native_image"), ok=False)
                     elif needs_secure_boot_off("".join(self.output)):
                         self._finish(self.t("status.secure_boot"), ok=False)
                         self.root.after(50, self._offer_firmware_restart)

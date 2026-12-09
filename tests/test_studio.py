@@ -189,6 +189,81 @@ class StudioTests(unittest.TestCase):
             finally:
                 importlib.reload(ts)
 
+    def test_boot_manager_choice_reaches_the_commands(self):
+        import theme_studio as ts
+        rust, python = [str(ts.ENGINE_EXE)], [sys.executable, "-u", str(ts.BUILDER)]
+        try:
+            ts.engine_command = lambda: rust
+            native = ts.build_command("ghoul-cyber", install=True, dry_run=False, config=None, boot_manager="native")
+            self.assertEqual(native[-2:], ["--boot-manager", "native"])
+            for command in (ts.build_command("ghoul-cyber", install=True, dry_run=True, config=None),
+                            ts.build_command("ghoul-cyber", install=True, dry_run=True, config=None, boot_manager="refind")):
+                self.assertNotIn("--boot-manager", command)  # rEFInd is the engine's default
+            dry = ts.build_command("ghoul-cyber", install=True, dry_run=True, config=None, boot_manager="native")
+            self.assertEqual(dry[-3:], ["--boot-manager", "native", "--dry-run"])
+            self.assertEqual(ts.remove_command(dry_run=False, boot_manager="native")[-1], "--remove-native")
+            self.assertEqual(ts.remove_command(dry_run=True, boot_manager="native")[-2:], ["--remove-native", "--dry-run"])
+            self.assertEqual(ts.remove_command(dry_run=False, boot_manager="refind")[-1], "--remove-refind")
+            ts.engine_command = lambda: python  # the Python engine has neither flag
+            self.assertNotIn("--boot-manager", ts.build_command("ghoul-cyber", install=True, dry_run=False, config=None,
+                                                                boot_manager="native"))
+            self.assertEqual(ts.remove_command(dry_run=False, boot_manager="native")[-1], "--remove-refind")
+        finally:
+            importlib.reload(ts)
+
+    def test_save_config_sets_or_drops_the_boot_manager(self):
+        import theme_studio as ts
+        sys.path.insert(0, str(ts.ENGINE))
+        import build_and_deploy_theme as builder
+        with tempfile.TemporaryDirectory() as raw:
+            config = Path(raw) / "boot-config.json"
+            for choice, expected in (("native", "native"), (None, "native"), ("refind", None)):
+                ts.save_config(builder, builder.default_options(), config, theme="ghoul-cyber", boot_manager=choice)
+                self.assertEqual(json.loads(config.read_text(encoding="utf-8")).get("boot_manager"), expected, choice)
+
+    def test_native_image_missing_is_recognised(self):
+        import theme_studio as ts
+        message = ("ghoul-cyber: the native boot manager image is not part of this build of the program "
+                   "(build rust/bootmgr first)\n")
+        self.assertTrue(ts.native_image_missing(message))
+        self.assertFalse(ts.native_image_missing("ghoul-cyber: elevated installer exited with 2\n"))
+
+    def test_boot_manager_texts_exist_in_both_languages(self):
+        import studio_i18n
+        self.assertEqual(set(studio_i18n.TEXT["pl"]), set(studio_i18n.TEXT["en"]))
+        for key in ("boot.label", "boot.refind", "boot.native", "boot.native_hint", "boot.python_only",
+                    "status.no_native_image", "install.remove_native", "remove.native_question",
+                    "status.removing_native", "status.removed_native", "status.installed_native"):
+            for lang in ("pl", "en"):
+                self.assertTrue(studio_i18n.TEXT[lang].get(key, "").strip(), (key, lang))
+
+    def test_studio_boot_manager_choice_is_saved_and_gated_by_the_engine(self):
+        tk, root, ts, builder = studio_env(self)
+        ts.IS_WINDOWS = True
+        with tempfile.TemporaryDirectory() as raw:
+            ts.CONFIG_PATH = Path(raw) / "boot-config.json"
+            ts.engine_command = lambda: [str(ts.ENGINE_EXE)]
+            try:
+                studio = ts.Studio(root, ts.load_themes(), builder)
+                self.assertEqual(studio.boot_manager.get(), "refind")
+                self.assertEqual(studio.remove_button.cget("text"), studio.t("install.remove"))
+                studio.boot_manager.set("native")
+                studio._boot_changed()
+                studio._flush_save()
+                self.assertEqual(json.loads(ts.CONFIG_PATH.read_text(encoding="utf-8"))["boot_manager"], "native")
+                self.assertEqual(studio.remove_button.cget("text"), studio.t("install.remove_native"))
+                reset(root)
+                again = ts.Studio(root, ts.load_themes(), builder)  # a new window (language switch) keeps the choice
+                self.assertEqual(again.boot_manager.get(), "native")
+                reset(root)
+                ts.engine_command = lambda: [sys.executable, "-u", str(ts.BUILDER)]
+                python = ts.Studio(root, ts.load_themes(), builder)  # the Python engine: rEFInd only, file untouched
+                self.assertEqual(python.boot_manager.get(), "refind")
+                python._flush_save()
+                self.assertEqual(json.loads(ts.CONFIG_PATH.read_text(encoding="utf-8"))["boot_manager"], "native")
+            finally:
+                reset(root)
+
     def test_opening_the_studio_never_rewrites_a_broken_config(self):
         tk, root, ts, builder = studio_env(self)
         broken = '{"version": 1, "refind": {"timeout": 5,}}'
