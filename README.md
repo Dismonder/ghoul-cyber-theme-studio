@@ -36,7 +36,7 @@ If Theme Studio saved you an evening of editing `refind.conf` by hand, or you si
 
 ## ⬇️ Download and run
 
-Get **`ghoul-cyber-theme-studio-<version>.zip`** from **[Releases](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases/latest)** — it already contains the theme engine and all 28 themes.
+Get **`ghoul-cyber-theme-studio-<version>.zip`** from **[Releases](https://github.com/Dismonder/ghoul-cyber-theme-studio/releases/latest)** — it already contains the theme engine and all 28 themes. The archive also carries the compiled Rust engine for Windows and Linux (`theme/build_and_deploy_theme[.exe]`, with the own boot manager image built in); the Studio uses it when it is there and falls back to the Python engine when it is not.
 
 | System | Start |
 | :--- | :--- |
@@ -112,10 +112,11 @@ ghoul-cyber-theme-studio/        ← this repository (the app)
 ├── theme-studio.sh              Linux launcher
 └── theme/                       git submodule → refind-theme-ghoul-cyber
     ├── build_and_deploy_theme.py   builder + installer (also usable from the command line)
+    ├── build_and_deploy_theme[.exe]  Rust engine (release archive, or `cargo build --release -p build_and_deploy_theme` in theme/rust)
     └── themes/                     the 27 alternative themes
 ```
 
-The submodule is pinned to a tested version of the theme engine. Try the newest one with `git submodule update --remote theme`.
+The submodule is pinned to a tested version of the theme engine. Try the newest one with `git submodule update --remote theme`. A clone has no compiled engine, so the Studio runs the Python one; to use the Rust engine, build the boot manager image first (`cargo xtask build` in `theme/rust/bootmgr`), then `cargo build --release -p build_and_deploy_theme` in `theme/rust`, and put the binary in `theme/`. Release archives are built by `tools/make_release.py` with `--engine-exe` given once per OS.
 
 ---
 

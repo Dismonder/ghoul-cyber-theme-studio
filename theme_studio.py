@@ -16,12 +16,15 @@ Windows, installs rEFInd itself too; "Remove rEFInd" undoes that.
 
 from __future__ import annotations
 
-import base64
+import atexit
+import collections
 import io
 import json
 import os
 import platform
 import queue
+import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -39,10 +42,18 @@ ROOT = Path(__file__).resolve().parent
 # folder when the app is run from a checkout of the theme itself.
 ENGINE = ROOT / "theme" if (ROOT / "theme" / "build_and_deploy_theme.py").is_file() else ROOT
 BUILDER = ENGINE / "build_and_deploy_theme.py"
+# The Rust build of the same engine (theme/rust, crate build_and_deploy_theme): same flags and
+# output, no Python needed to build or install, several times faster. The release puts it next to
+# BUILDER; without it the Studio runs the Python engine. The GUI still imports the Python module
+# for option specs and validation; the live preview also runs through it (--_preview) and falls
+# back to the Python render_preview when the binary lacks the flag or fails.
+ENGINE_EXE = ENGINE / ("build_and_deploy_theme.exe" if os.name == "nt" else "build_and_deploy_theme")
 THEMES_DIR = ENGINE / "themes"
 CONFIG_PATH = ENGINE / "boot-config.json"   # the builder reads it from next to itself
 DEFAULT_THEME = "ghoul-cyber"
 ASKPASS_FLAG = "--askpass"
+ELEVATION_TEXT = "asking Windows for administrator rights"   # printed by both engines before the UAC prompt
+RENDER_CACHE_SIZE = 12   # finished previews kept (a 1280x720 RGBA image is about 3.7 MB)
 IS_LINUX = platform.system() == "Linux"
 IS_WINDOWS = platform.system() == "Windows"
 
@@ -106,26 +117,113 @@ def load_themes() -> list[ThemeInfo]:
     return themes
 
 
-def build_command(theme: str, *, install: bool, dry_run: bool, config: Path | None) -> list[str]:
-    command = [sys.executable, "-u", str(BUILDER), "--theme", theme]
+def engine_command() -> list[str]:
+    """The engine program: the Rust binary if present (and runnable), else the Python script."""
+    native = ENGINE_EXE.is_file() and (os.name == "nt" or os.access(ENGINE_EXE, os.X_OK))
+    return [str(ENGINE_EXE)] if native else [sys.executable, "-u", str(BUILDER)]
+
+
+def boot_manager_of(path: Path) -> object:
+    """The Rust engine's top-level "boot_manager" of a config file (None when absent)."""
+    raw = read_json(path)
+    return raw.get("boot_manager") if isinstance(raw, dict) else None
+
+
+def rust_engine() -> bool:
+    return engine_command()[0] == str(ENGINE_EXE)
+
+
+def save_config(builder, options: dict, path: Path, *, theme: str, boot_manager: str | None = None) -> None:
+    """builder.save_options writes only engine options; keep the Rust engine's boot_manager.
+
+    boot_manager "native" / "refind" sets it (rEFInd is the default, so the key is dropped); None keeps the file's.
+    """
+    kept = boot_manager_of(path) if boot_manager is None else None if boot_manager == "refind" else boot_manager
+    builder.save_options(options, path, theme=theme)
+    if kept is not None:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["boot_manager"] = kept
+        temporary = path.with_name(f".{path.name}.tmp")
+        temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
+
+
+rust_preview = ENGINE_EXE.is_file()   # cleared on the first failure: the Python preview serves the rest of the session
+
+
+def render_preview(builder, theme: str, options: dict, width: int):
+    """The live preview image: from the Rust engine when it can, else builder.render_preview."""
+    global rust_preview
+    if rust_preview:
+        try:
+            from PIL import Image
+            with tempfile.TemporaryDirectory() as raw:
+                config, png = Path(raw) / "config.json", Path(raw) / "preview.png"
+                builder.save_options(options, config, theme=theme)
+                done = subprocess.run(
+                    [str(ENGINE_EXE), "--theme", theme, "--config", str(config), "--_preview", str(png),
+                     "--_preview-width", str(width)],
+                    cwd=ENGINE, env=dict(os.environ, GHOUL_CYBER_HOME=str(ENGINE)), capture_output=True,
+                    timeout=30, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                if done.returncode != 0:
+                    raise RuntimeError(f"engine preview exited {done.returncode}")
+                with Image.open(png) as image:
+                    return image.convert("RGB")  # loads the pixels before the temp folder goes away
+        except Exception:
+            rust_preview = False
+    return builder.render_preview(theme, options, width=width)
+
+
+def build_command(theme: str, *, install: bool, dry_run: bool, config: Path | None,
+                  boot_manager: str = "refind") -> list[str]:
+    command = engine_command() + ["--theme", theme]
     command += ["--config", str(config)] if config else ["--no-config"]
     if not install:
         command.append("--build-only")
     elif not IS_LINUX:
         command.append("--install")  # Linux installs by default
+    if boot_manager == "native" and rust_engine():  # rEFInd is the default; the Python engine has no such flag
+        command += ["--boot-manager", "native"]
     if dry_run:
         command.append("--dry-run")
     return command
 
 
-def remove_command(*, dry_run: bool) -> list[str]:
-    """Windows: remove the rEFInd the installer put there (it asks for UAC)."""
-    return [sys.executable, "-u", str(BUILDER), "--remove-refind"] + (["--dry-run"] if dry_run else [])
+def remove_command(*, dry_run: bool, boot_manager: str | None = None) -> list[str]:
+    """Windows: remove the rEFInd the installer put there (it asks for UAC).
+
+    The own boot manager (Rust engine only) is removed with --remove-native instead; boot_manager
+    None reads the choice from the config.
+    """
+    command = engine_command()
+    native = rust_engine() and (boot_manager or boot_manager_of(CONFIG_PATH)) == "native"
+    return command + ["--remove-native" if native else "--remove-refind"] + (["--dry-run"] if dry_run else [])
+
+
+def native_image_missing(output: str) -> bool:
+    """The engine has no own boot manager image built in."""
+    return "native boot manager image is not part of this build" in output
 
 
 def needs_secure_boot_off(output: str) -> bool:
     """The engine stopped because Secure Boot would keep rEFInd from starting."""
     return "Secure Boot is ON" in output and "shutdown /r /fw" in output
+
+
+def kill_tree(process: subprocess.Popen) -> None:
+    """Stop the engine and what it started (sudo, PowerShell); not a UAC-elevated child."""
+    try:
+        if os.name == "nt":
+            done = subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+            if done.returncode == 0:
+                return
+        else:
+            os.killpg(process.pid, signal.SIGTERM)  # the engine leads its own session
+            return
+    except OSError:
+        pass
+    process.terminate()
 
 
 def restart_to_firmware() -> None:
@@ -138,9 +236,17 @@ def restart_to_firmware() -> None:
         raise OSError((result.stderr or result.stdout).strip() or f"exit {result.returncode}")
 
 
+_askpass_wrapper: Path | None = None
+
+
 def write_askpass_wrapper() -> Path:
-    """sudo needs an executable without arguments; point it back at us."""
-    folder = Path(tempfile.mkdtemp(prefix="ghoul-studio-"))
+    """sudo needs an executable without arguments; point it back at us (one per process)."""
+    global _askpass_wrapper
+    if _askpass_wrapper is not None and _askpass_wrapper.is_file():
+        return _askpass_wrapper
+    runtime = os.environ.get("XDG_RUNTIME_DIR")  # 0700 and normally not noexec, unlike /tmp
+    folder = Path(tempfile.mkdtemp(prefix="ghoul-studio-", dir=runtime if runtime and os.path.isdir(runtime) else None))
+    atexit.register(shutil.rmtree, folder, True)
     if os.name == "nt":
         wrapper = folder / "askpass.cmd"
         wrapper.write_text(f'@"{sys.executable}" "{Path(__file__).resolve()}" {ASKPASS_FLAG} %*\r\n')
@@ -150,6 +256,7 @@ def write_askpass_wrapper() -> Path:
             f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).resolve()}" {ASKPASS_FLAG} "$@"\n'
         )
         wrapper.chmod(wrapper.stat().st_mode | stat.S_IXUSR)
+    _askpass_wrapper = wrapper
     return wrapper
 
 
@@ -198,17 +305,21 @@ def photo_from_image(tk, image, size: tuple[int, int]):
 
     image = ImageOps.fit(image.convert("RGB"), size)
     buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return tk.PhotoImage(data=base64.b64encode(buffer.getvalue()), format="png")
+    image.save(buffer, format="PPM")  # raw pixels: no zlib/base64 round trip on the UI thread
+    return tk.PhotoImage(data=buffer.getvalue(), format="ppm")
 
 
 def photo_from_file(tk, path: Path | None, size: tuple[int, int]):
     from PIL import Image
 
-    if path is None or not path.is_file():
-        return photo_from_image(tk, Image.new("RGB", size, (8, 8, 10)), size)
-    with Image.open(path) as source:
-        return photo_from_image(tk, source, size)
+    if path is not None and path.is_file():
+        try:
+            with Image.open(path) as source:
+                source.draft("RGB", (size[0] * 2, size[1] * 2))  # JPEG: decode at reduced scale
+                return photo_from_image(tk, source, size)
+        except (OSError, ValueError):
+            pass  # a truncated or broken preview must not stop the studio: blank tile
+    return photo_from_image(tk, Image.new("RGB", size, (8, 8, 10)), size)
 
 
 class Studio:
@@ -226,10 +337,16 @@ class Studio:
         self.selected = 0
         self.process: subprocess.Popen[str] | None = None
         self.stopped = False
+        self.elevated = False               # the engine asked Windows for admin rights: cannot be stopped
         self.with_install = True
         self.run_kind = "install"
+        self.run_dry = False                # dry-run flag of the current run, fixed when it starts
         self.output: list[str] = []         # installer output of the current run
         self.remove_button = None           # Windows only
+        # the own boot manager needs the Rust engine; the choice lives in the config's top-level "boot_manager"
+        self.boot_manager = tk.StringVar(root, value="native" if rust_engine() and boot_manager_of(CONFIG_PATH) == "native"
+                                         else "refind")
+        self.run_native = False             # the current run is about the own boot manager
         self._systems = None          # detected systems, for the automatic card order
         self._order_refresh = None
         self.lines: queue.Queue[str | None] = queue.Queue()
@@ -240,6 +357,15 @@ class Studio:
         self.preview_source = None          # last rendered PIL image
         self.preview_job = None
         self.preview_generation = 0
+        self.preview_busy = False           # one render at a time: a newer request waits (pending)
+        self.preview_pending = False
+        self.render_cache: collections.OrderedDict = collections.OrderedDict()   # LRU of finished renders
+        self.render_width = None            # width of the latest requested render
+        self.shown_size = None              # canvas size the preview was last drawn for
+        self.resize_job = None
+        self.save_job = None
+        self.save_error = None
+        self.config_backup = False          # a broken config is copied to .bak before it is overwritten
         self.fields: dict[str, dict] = {}   # key -> {"get": fn, "set": fn}
         self.errors: list[str] = []
         self.loading = False
@@ -274,10 +400,11 @@ class Studio:
         root.bind_all("<Button-4>", self._on_wheel)
         root.bind_all("<Button-5>", self._on_wheel)
 
+        root.protocol("WM_DELETE_WINDOW", self._on_close)
         saved_theme = self._load_config()
         wanted = theme or saved_theme
         start = next((i for i, info in enumerate(themes) if info.key == wanted), 0)
-        self.select(start)
+        self.select(start, save=False)  # opening the window must not rewrite a hand-edited config
         self.drain_job = root.after(80, self._drain_queues)
 
     def t(self, text_key: str, /, **fmt) -> str:
@@ -293,11 +420,13 @@ class Studio:
             messagebox.showinfo(self.t("lang.busy_title"), self.t("lang.busy"), parent=self.root)
             return
         save_language(lang)
+        if self.save_job is not None:
+            self._flush_save()
         theme = self.themes[self.selected].key
-        for job in (self.preview_job, self.drain_job):
+        for job in (self.preview_job, self.drain_job, self.resize_job):
             if job is not None:
                 self.root.after_cancel(job)
-        self.preview_job = self.drain_job = None
+        self.preview_job = self.drain_job = self.resize_job = None
         self.preview_generation += 1  # a render still running for this instance is ignored
         for child in self.root.winfo_children():
             child.destroy()
@@ -374,7 +503,10 @@ class Studio:
         return canvas, inner
 
     def _on_wheel(self, event):
-        widget = self.root.winfo_containing(event.x_root, event.y_root)
+        try:
+            widget = self.root.winfo_containing(event.x_root, event.y_root)
+        except KeyError:
+            return  # a Tcl-only widget (combobox dropdown, Linux file dialog) has no Python object
         while widget is not None and widget not in self.scroll_areas:
             widget = widget.master
         if widget is not None:
@@ -394,7 +526,7 @@ class Studio:
         for index, theme in enumerate(self.themes):
             tile = tk.Frame(inner, bg=PANEL, highlightthickness=2, highlightbackground=PANEL)
             tile.pack(fill="x", pady=6, padx=(0, 6))
-            thumb = photo_from_file(tk, theme.preview, self.thumb)
+            thumb = self._thumbnail(theme.preview)
             self.thumbs.append(thumb)
             image_label = tk.Label(tile, image=thumb, bg=PANEL, bd=0)
             image_label.pack()
@@ -406,6 +538,18 @@ class Studio:
             for widget in (tile, image_label, caption, *caption.winfo_children()):
                 widget.bind("<Button-1>", lambda _e, i=index: self.select(i))
             self.tiles.append(tile)
+
+    def _thumbnail(self, preview: Path | None):
+        """Tile image, kept for the life of the Tk interpreter (a language switch rebuilds the tiles)."""
+        try:
+            stamp = preview.stat().st_mtime if preview else None
+        except OSError:
+            stamp = None
+        cache = self.root.__dict__.setdefault("_ghoul_thumbs", {})
+        key = (str(preview), stamp, self.thumb)
+        if key not in cache:
+            cache[key] = photo_from_file(self.tk, preview, self.thumb)
+        return cache[key]
 
     def _build_detail(self, parent):
         tk, ttk = self.tk, self.ttk
@@ -419,7 +563,7 @@ class Studio:
         info.pack(side="bottom", fill="x", pady=(8, 0))
         self.preview = tk.Canvas(detail, bg=BG, highlightthickness=0, width=1, height=1)
         self.preview.pack(side="top", fill="both", expand=True)
-        self.preview.bind("<Configure>", lambda _e: self._show_preview())
+        self.preview.bind("<Configure>", self._on_preview_resize)
 
         self.swatch = tk.Frame(info, bg="#FF003C", width=6, height=40)
         self.swatch.pack(side="left", padx=(0, 12))
@@ -445,9 +589,28 @@ class Studio:
         self.notebook.add(frame, text=title)
         return frame
 
+    def _remove_text(self) -> str:
+        return self.t("install.remove_native" if self.boot_manager.get() == "native" else "install.remove")
+
+    def _boot_changed(self):
+        if self.remove_button is not None:
+            self.remove_button.configure(text=self._remove_text())
+        self._schedule_save()
+
     def _build_install_tab(self):
         tk, ttk = self.tk, self.ttk
         tab = self._tab(self.t("tab.install"))
+        rust = rust_engine()
+        boot = tk.Frame(tab, bg=PANEL)
+        boot.pack(fill="x", padx=10, pady=(10, 0))
+        tk.Label(boot, text=self.t("boot.label"), bg=PANEL, fg=TEXT, font=("Consolas", 10, "bold")).pack(side="left", padx=(0, 10))
+        for value, key in (("refind", "boot.refind"), ("native", "boot.native")):
+            tk.Radiobutton(boot, text=self.t(key), value=value, variable=self.boot_manager, command=self._boot_changed,
+                           state="normal" if rust else "disabled", bg=PANEL, fg=TEXT, selectcolor=PANEL_HI,
+                           activebackground=PANEL, activeforeground=TEXT, disabledforeground=DIM,
+                           font=("Consolas", 10)).pack(side="left", padx=(0, 14))
+        tk.Label(tab, text=self.t("boot.native_hint" if rust else "boot.python_only"), bg=PANEL, fg=DIM,
+                 font=("Consolas", 9), anchor="w").pack(fill="x", padx=10)
         controls = tk.Frame(tab, bg=PANEL)
         controls.pack(fill="x", padx=10, pady=(10, 4))
         self.dry_run = tk.BooleanVar(value=False)
@@ -464,7 +627,7 @@ class Studio:
         self.stop_button = self._button(controls, self.t("install.stop"), self.stop)
         self.stop_button.configure(state="disabled")
         if IS_WINDOWS:
-            self.remove_button = self._button(controls, self.t("install.remove"), self.remove_refind)
+            self.remove_button = self._button(controls, self._remove_text(), self.remove_refind)
             self.remove_button.pack(side="left")
         self.stop_button.pack(side="right", padx=8)
         self.progress = ttk.Progressbar(tab, mode="indeterminate", style="Accent.Horizontal.TProgressbar")
@@ -525,7 +688,7 @@ class Studio:
             var = tk.StringVar()
             step = 1 if kind == "int" else 0.05
             box = tk.Spinbox(cell, from_=spec.minimum, to=spec.maximum, increment=step, textvariable=var,
-                             width=10, buttonbackground=PANEL_HI, command=changed,
+                             width=10, buttonbackground=PANEL_HI,
                              format="%.0f" if kind == "int" else "%.2f", **entry_kw)
             box.pack(anchor="w", ipady=2)
             var.trace_add("write", changed)
@@ -580,11 +743,17 @@ class Studio:
         if kind == "lines":
             box = tk.Text(cell, height=4, width=48, wrap="none", **entry_kw)
             box.pack(anchor="w")
-            box.bind("<KeyRelease>", changed)
+
+            def modified(_event=None):  # typing, paste and the X11 middle-click paste all set this flag
+                if box.edit_modified():
+                    box.edit_modified(False)
+                    changed()
+            box.bind("<<Modified>>", modified)
 
             def set_lines(v):
                 box.delete("1.0", "end")
                 box.insert("1.0", "\n".join(v))
+                box.edit_modified(False)
             return {"get": lambda: tuple(l for l in box.get("1.0", "end").splitlines() if l.strip()),
                     "set": set_lines}
         if kind == "entries":
@@ -654,6 +823,8 @@ class Studio:
             if card is None:
                 return
             if card in order:
+                if len(order) == 1:
+                    return  # an empty manual list would mean "automatic" to the engine
                 order.remove(card)
             else:
                 order.append(card)
@@ -814,8 +985,10 @@ class Studio:
                 options, errors, _ = self.bt.validate_options(raw)
                 theme = raw.get("theme") if isinstance(raw, dict) else None
                 if errors:
+                    self.config_backup = True
                     self._set_config_status(self.t("config.errors", name=CONFIG_PATH.name, count=len(errors)), BAD)
             except (OSError, ValueError, RecursionError) as exc:
+                self.config_backup = True
                 self._set_config_status(self.t("config.unreadable", name=CONFIG_PATH.name, exc=exc), BAD)
         self.options = options
         self._set_form(options)
@@ -840,15 +1013,39 @@ class Studio:
         state = "normal" if self.process is None else "disabled"
         self.action.configure(state=state)
         self.build_button.configure(state=state)
-        self._save()
+        self._schedule_save()
         self._schedule_preview()
 
-    def _save(self):
+    def _schedule_save(self):
+        """Typing fires on_change per key: write the file once the user pauses."""
+        if self.save_job is not None:
+            self.root.after_cancel(self.save_job)
+        self.save_job = self.root.after(400, self._flush_save)
+
+    def _flush_save(self) -> bool:
+        if self.save_job is not None:
+            self.root.after_cancel(self.save_job)
+            self.save_job = None
+        return self._save()
+
+    def _save(self) -> bool:
         try:
-            self.bt.save_options(self.options, CONFIG_PATH, theme=self.themes[self.selected].key)
+            if self.config_backup and CONFIG_PATH.is_file():
+                shutil.copy2(CONFIG_PATH, CONFIG_PATH.with_name(CONFIG_PATH.name + ".bak"))
+            self.config_backup = False
+            save_config(self.bt, self.options, CONFIG_PATH, theme=self.themes[self.selected].key,
+                        boot_manager=self.boot_manager.get() if rust_engine() else None)
             self._set_config_status(self.t("config.saved", name=CONFIG_PATH.name), OK)
+            return True
         except OSError as exc:
+            self.save_error = exc
             self._set_config_status(self.t("config.not_saved", exc=exc), BAD)
+            return False
+
+    def _on_close(self):
+        if self.save_job is not None:
+            self._flush_save()
+        self.root.destroy()
 
     def reset_defaults(self):
         from tkinter import messagebox
@@ -888,9 +1085,11 @@ class Studio:
             self._set_config_status(self.t("config.exported", name=Path(path).name), OK)
 
     # ---- theme selection + live preview ----------------------------------
-    def select(self, index: int):
+    def select(self, index: int, *, save: bool = True):
         if self.process is not None:
             return
+        if index == self.selected and self.preview_source is not None and self.preview_job is None:
+            return  # already showing this theme
         self.selected = index
         theme = self.themes[index]
         for i, tile in enumerate(self.tiles):
@@ -905,11 +1104,14 @@ class Studio:
         # Instant feedback from the stored preview, then the live render replaces it.
         if theme.preview:
             from PIL import Image
-            with Image.open(theme.preview) as img:
-                self.preview_source = img.convert("RGB")
+            try:
+                with Image.open(theme.preview) as img:
+                    self.preview_source = img.convert("RGB")
+            except (OSError, ValueError):
+                pass  # broken preview.jpg: keep the previous image
         self._show_preview()
-        if not self.errors:
-            self._save()
+        if save and not self.errors:
+            self._flush_save()
         self._schedule_preview(delay=50)
 
     def _schedule_preview(self, delay=500):
@@ -917,26 +1119,59 @@ class Studio:
             self.root.after_cancel(self.preview_job)
         self.preview_job = self.root.after(delay, self._start_preview)
 
+    def _render_width(self) -> int:
+        """Render at the size shown, in steps of 160 px so a resize does not re-render every pixel."""
+        shown = min(self.preview.winfo_width(), round(self.preview.winfo_height() * 16 / 9))
+        return max(960, min(1920, shown // 160 * 160))
+
     def _start_preview(self):
         self.preview_job = None
         self.preview_generation += 1
         generation, theme, options = self.preview_generation, self.themes[self.selected].key, dict(self.options)
+        width = self.render_width = self._render_width()
+        key = (theme, json.dumps(options, sort_keys=True, default=repr), width)
+        cached = self.render_cache.get(key)
+        if cached is not None:
+            self.render_cache.move_to_end(key)
+            self.preview_pending = False
+            self.preview.delete("busy")
+            self.preview_source = cached
+            self._show_preview()
+            return
         self.preview.delete("busy")
         self.preview.create_text(16, 16, text=self.t("preview.rendering"), fill=DIM, anchor="nw",
                                  font=("Consolas", 10), tags="busy")
+        if self.preview_busy:
+            self.preview_pending = True  # the render in flight is outdated; the newest options go next
+            return
+        self.preview_busy = True
 
         def work():
             try:
-                image = self.bt.render_preview(theme, options, width=1280)
-                self.previews.put((generation, image, None))
+                image = render_preview(self.bt, theme, options, width)
+                self.previews.put((generation, image, None, key))
             except Exception as exc:  # preview problems must never block the user
-                self.previews.put((generation, None, exc))
+                self.previews.put((generation, None, exc, None))
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_preview_resize(self, _event):
+        if self.resize_job is not None:
+            self.root.after_cancel(self.resize_job)
+        self.resize_job = self.root.after(60, self._after_resize)
+
+    def _after_resize(self):
+        self.resize_job = None
+        if (self.preview.winfo_width(), self.preview.winfo_height()) == self.shown_size:
+            return
+        self._show_preview()
+        if self.render_width is not None and self._render_width() != self.render_width:
+            self._schedule_preview()
 
     def _show_preview(self):
         box_w, box_h = self.preview.winfo_width(), self.preview.winfo_height()
         if box_w < 50 or box_h < 50 or self.preview_source is None:
             return
+        self.shown_size = (box_w, box_h)
         width = min(box_w, round(box_h * 16 / 9))
         self.preview_image = photo_from_image(self.tk, self.preview_source, (width, round(width * 9 / 16)))
         self.preview.delete("img")
@@ -957,13 +1192,17 @@ class Studio:
             self.notebook.select(0)
             self.status.configure(text=self.t("status.fix_errors"), fg=BAD)
             return
-        self._save()
+        if not self._flush_save():  # the engine reads the saved file: never build from a stale one
+            self.status.configure(text=self.t("config.not_saved", exc=self.save_error), fg=BAD)
+            return
         theme = self.themes[self.selected]
         self.with_install = with_install
-        command = build_command(theme.key, install=with_install, dry_run=self.dry_run.get(),
-                                config=CONFIG_PATH)
+        dry_run = self.dry_run.get()
+        self.run_native = self.boot_manager.get() == "native" and rust_engine()
+        command = build_command(theme.key, install=with_install, dry_run=dry_run, config=CONFIG_PATH,
+                                boot_manager=self.boot_manager.get())
         key = "status.building_install" if with_install else "status.building"
-        self._start(command, self.t(key, name=theme.name), "install" if with_install else "build")
+        self._start(command, self.t(key, name=theme.name), "install" if with_install else "build", dry_run)
 
     def remove_refind(self):
         """Windows: undo the rEFInd this app installed (boot entry, EFI\\refind, theme)."""
@@ -971,26 +1210,45 @@ class Studio:
 
         if self.process is not None:
             return
-        if not messagebox.askyesno(self.t("remove.title"), self.t("remove.question"), parent=self.root):
+        choice = self.boot_manager.get()
+        self.run_native = choice == "native" and rust_engine()
+        title, question, status = (("install.remove_native", "remove.native_question", "status.removing_native")
+                                   if self.run_native else ("remove.title", "remove.question", "status.removing"))
+        if not messagebox.askyesno(self.t(title), self.t(question), parent=self.root):
             return
-        self._start(remove_command(dry_run=self.dry_run.get()), self.t("status.removing"), "remove")
+        dry_run = self.dry_run.get()
+        self._start(remove_command(dry_run=dry_run, boot_manager=choice), self.t(status), "remove", dry_run)
 
-    def _start(self, command: list[str], status: str, kind: str):
+    def _start(self, command: list[str], status: str, kind: str, dry_run: bool):
         self.run_kind = kind
+        self.run_dry = dry_run
+        self.elevated = False
         self.output = []
-        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", GHOUL_CYBER_HOME=str(ENGINE))
         if self.askpass is not None:
             env["SUDO_ASKPASS"] = str(self.askpass)
         self.notebook.select(0)
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
-        self._append(f"$ {' '.join(command[2:])}\n")
-        try:
-            self.process = subprocess.Popen(
-                command, cwd=ENGINE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self._append(f"$ {' '.join(command[len(engine_command()) - 1:])}\n")
+
+        def spawn(argv: list[str]):
+            # its own session on POSIX, so Stop can signal the whole group (sudo and its child)
+            return subprocess.Popen(
+                argv, cwd=ENGINE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                start_new_session=os.name != "nt",
             )
+        try:
+            try:
+                self.process = spawn(command)
+            except OSError:
+                # the own boot manager exists only in the Rust engine: report the start error instead
+                if command[0] != str(ENGINE_EXE) or {"--boot-manager", "--remove-native"} & set(command):
+                    raise
+                # the binary will not start (no x bit, wrong platform): the Python engine takes the same flags
+                self.process = spawn([sys.executable, "-u", str(BUILDER), *command[1:]])
         except OSError as exc:
             self._finish(self.t("status.start_failed", exc=exc), ok=False)
             return
@@ -1018,17 +1276,21 @@ class Studio:
                 if line is None:
                     code = self.process.returncode if self.process else -1
                     if self.stopped:
-                        self._finish(self.t("status.stopped"), ok=False)
+                        # an install or removal may already have changed the EFI partition
+                        changed = self.run_kind in {"install", "remove"} and not self.run_dry
+                        self._finish(self.t("status.stopped_install" if changed else "status.stopped"), ok=False)
                     elif code == 0:
-                        if self.dry_run.get():
+                        if self.run_dry:
                             message = self.t("status.dry_run_done")
                         elif self.run_kind == "remove":
-                            message = self.t("status.removed")
+                            message = self.t("status.removed_native" if self.run_native else "status.removed")
                         elif self.with_install:
-                            message = self.t("status.installed")
+                            message = self.t("status.installed_native" if self.run_native else "status.installed")
                         else:
                             message = self.t("status.built", path=ENGINE / "dist" / DEFAULT_THEME)
                         self._finish(message, ok=True)
+                    elif native_image_missing("".join(self.output)):
+                        self._finish(self.t("status.no_native_image"), ok=False)
                     elif needs_secure_boot_off("".join(self.output)):
                         self._finish(self.t("status.secure_boot"), ok=False)
                         self.root.after(50, self._offer_firmware_restart)
@@ -1037,20 +1299,31 @@ class Studio:
                 else:
                     self.output.append(line)
                     self._append(line)
+                    if ELEVATION_TEXT in line:  # a UAC-elevated child outlives a kill of this process
+                        self.elevated = True
+                        self.stop_button.configure(state="disabled")
         except queue.Empty:
             pass
         try:
             while True:
-                generation, image, error = self.previews.get_nowait()
-                if generation != self.preview_generation:
-                    continue  # an older render finished after a newer one started
-                self.preview.delete("busy")
-                if error is not None:
-                    self.preview.create_text(16, 16, text=self.t("preview.unavailable", error=error), fill=BAD,
-                                             anchor="nw", font=("Consolas", 10), tags="busy")
-                else:
-                    self.preview_source = image
-                    self._show_preview()
+                generation, image, error, key = self.previews.get_nowait()
+                self.preview_busy = False
+                if image is not None:
+                    self.render_cache[key] = image
+                    self.render_cache.move_to_end(key)
+                    while len(self.render_cache) > RENDER_CACHE_SIZE:
+                        self.render_cache.popitem(last=False)
+                if generation == self.preview_generation:  # else a newer request made this outdated
+                    self.preview.delete("busy")
+                    if error is not None:
+                        self.preview.create_text(16, 16, text=self.t("preview.unavailable", error=error), fill=BAD,
+                                                 anchor="nw", font=("Consolas", 10), tags="busy")
+                    else:
+                        self.preview_source = image
+                        self._show_preview()
+                if self.preview_pending:
+                    self.preview_pending = False
+                    self._schedule_preview(delay=0)
         except queue.Empty:
             pass
         self.drain_job = self.root.after(80, self._drain_queues)
@@ -1089,9 +1362,9 @@ class Studio:
                 pass
 
     def stop(self):
-        if self.process is not None:
+        if self.process is not None and not self.elevated:
             self.stopped = True
-            self.process.terminate()
+            kill_tree(self.process)
             self._append(self.t("log.stopped"))
 
 
